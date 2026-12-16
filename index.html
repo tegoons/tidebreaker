@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tidebreaker — Arena of the Drowned Bell</title>
+<style>
+*{box-sizing:border-box;margin:0}html,body{height:100%;background:#101825;overflow:hidden;font-family:"DejaVu Sans",system-ui,sans-serif;color:#f1faee}
+#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(120% 100% at 50% 0%,#1a2332 0%,#101825 70%)}
+canvas{display:block;max-width:100vw;max-height:100vh;box-shadow:0 24px 80px rgba(0,0,0,.55);border-radius:10px}
+</style></head><body>
+<div id="wrap"><canvas id="c" width="1280" height="720"></canvas></div>
+<script>
+"use strict";
+// TIDEBREAKER — original arena fighter. Palette: Ocean Depths (theme_factory).
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const W=1280,H=720,FLOOR=600;
+const COL={navy:'#1a2332',deep:'#101825',teal:'#2d8b8b',sea:'#a8dadc',cream:'#f1faee',coral:'#e76f51',gold:'#e9c46a'};
+function fit(){const s=Math.min(innerWidth/W,innerHeight/H);cv.style.width=(W*s)+'px';cv.style.height=(H*s)+'px';}
+addEventListener('resize',fit);fit();
+// audio synth
+let AC=null;function beep(f,d,type,g){try{if(!AC)AC=new(window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),v=AC.createGain();o.type=type||'sine';o.frequency.value=f;v.gain.setValueAtTime(g||.06,AC.currentTime);v.gain.exponentialRampToValueAtTime(.0001,AC.currentTime+d);o.connect(v).connect(AC.destination);o.start();o.stop(AC.currentTime+d);}catch(e){}}
+const sHit=()=>beep(160,.08,'square',.05),sHeavy=()=>beep(90,.16,'sawtooth',.07),sBlock=()=>beep(520,.05,'triangle',.04),sBell=()=>{beep(660,.5,'sine',.08);beep(990,.4,'sine',.04);},sWave=()=>beep(220,.35,'sine',.05);
+// input
+const keys={},pressed={};
+addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Space'].includes(e.code))e.preventDefault();if(!keys[e.code])pressed[e.code]=true;keys[e.code]=true;});
+addEventListener('keyup',e=>keys[e.code]=false);
+let mouse={x:0,y:0,down:false,clicked:false};
+cv.addEventListener('mousemove',e=>{const r=cv.getBoundingClientRect();mouse.x=(e.clientX-r.left)*W/r.width;mouse.y=(e.clientY-r.top)*H/r.height;});
+cv.addEventListener('mousedown',e=>{mouse.down=true;mouse.clicked=true;});
+addEventListener('mouseup',()=>mouse.down=false);
+// fighters ladder
+const LADDER=[
+ {name:'PELL the Netmender',hue:'#2d8b8b',hp:100,speed:3.1,power:.85,aggro:.35,skill:.30,desc:'Slow hands, honest heart.'},
+ {name:'SABLE KITE',hue:'#a8dadc',hp:105,speed:3.9,power:.9,aggro:.5,skill:.45,desc:'Dashes like a gull in wind.'},
+ {name:'BRINEHOUND',hue:'#e9c46a',hp:120,speed:3.3,power:1.05,aggro:.65,skill:.55,desc:'Bites first, barks never.'},
+ {name:'MOTHER CURRENT',hue:'#7fb3d5',hp:125,speed:3.7,power:1.1,aggro:.75,skill:.72,desc:'The tide always collects.'},
+ {name:'THE DROWNED BELL',hue:'#e76f51',hp:145,speed:3.8,power:1.25,aggro:.85,skill:.88,desc:'Ring it, and the sea answers.'}];
+let state='title',stage=0,roundNum=1,wins=[0,0],shake=0,hitstop=0,particles=[],floaters=[],announce='',announceT=0,slowmo=1,time=0,paused=false;
+function mkFighter(x,dir,conf,isPlayer){return{x,y:FLOOR,vx:0,vy:0,dir,w:54,h:118,hp:conf.hp,maxhp:conf.hp,stam:100,meter:isPlayer?30:20,conf,isPlayer,state:'idle',t:0,atk:null,hitDone:false,combo:0,comboT:0,block:false,crouch:false,flash:0,aiT:0,aiPlan:'approach',wins:0};}
+let P,E;
+function startMatch(){const pc={name:'YOU — the Tidebreaker',hue:'#f1faee',hp:120,speed:4.1,power:1};P=mkFighter(340,1,pc,true);E=mkFighter(940,-1,LADDER[stage],false);wins=[0,0];roundNum=1;startRound();}
+function startRound(){P.x=340;P.y=FLOOR;P.vx=P.vy=0;P.hp=P.maxhp;P.stam=100;P.state='idle';P.atk=null;E.x=940;E.y=FLOOR;E.vx=E.vy=0;E.hp=E.maxhp;E.stam=100;E.state='idle';E.atk=null;particles=[];floaters=[];announce='ROUND '+roundNum;announceT=90;state='intro';sBell();}
+function say(t,n){announce=t;announceT=n||90;}
+function burst(x,y,col,n,sp){for(let i=0;i<n;i++){const a=Math.random()*6.28,v=(Math.random()*.8+.2)*(sp||5);particles.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v-2,life:30+Math.random()*25,col,r:2+Math.random()*3});}}
+function floater(x,y,txt,col){floaters.push({x,y,txt,col:col||COL.cream,t:55});}
+// attacks: startup, active, recover, range, dmg, knock, stam cost
+const ATK={light:{su:5,ac:5,rec:12,range:92,dmg:6,kb:4,cost:8,label:'Jab'},heavy:{su:13,ac:6,rec:24,range:104,dmg:13,kb:9,cost:22,label:'Harpoon Hook'},special:{su:16,ac:10,rec:30,range:150,dmg:19,kb:13,cost:0,meter:50,label:'TIDEBREAK'},air:{su:6,ac:8,rec:14,range:96,dmg:8,kb:6,cost:10,label:'Gull Kick'}};
+function tryAttack(f,kind){if(f.atk||f.state==='hurt'||f.state==='ko')return;const a=ATK[kind];if(kind==='special'){if(f.meter<a.meter){if(f.isPlayer)floater(f.x,f.y-160,'METER '+Math.floor(f.meter)+'/50',COL.sea);return;}f.meter-=a.meter;}else{if(f.stam<a.cost)return;f.stam-=a.cost;}f.atk={kind,t:0,...a};f.hitDone=false;f.state='atk';if(kind==='special'){sWave();burst(f.x,f.y-60,COL.sea,22,6);}}
+function hurt(def,atk,att){const blocking=def.block&&def.y>=FLOOR-1;let dmg=atk.dmg*(att.conf.power||1);if(blocking){dmg=Math.max(1,Math.round(dmg*.15));def.stam=Math.max(0,def.stam-14);sBlock();burst(def.x+def.dir*-30,def.y-80,COL.sea,8,4);floater(def.x,def.y-150,'BLOCK',COL.sea);}else{dmg=Math.round(dmg*(0.9+Math.random()*.25));sHit();if(atk.kind==='heavy'||atk.kind==='special'){sHeavy();shake=Math.max(shake,atk.kind==='special'?12:7);hitstop=atk.kind==='special'?6:3;}burst(def.x,def.y-85,att.isPlayer?COL.gold:COL.coral,atk.kind==='light'?10:20,6);def.state='hurt';def.t=atk.kind==='light'?12:20;att.combo++;att.comboT=110;if(att.combo>=3)floater(att.x,att.y-175,att.combo+' HIT COMBO!',COL.gold);}
+ def.hp=Math.max(0,def.hp-dmg);def.vx=att.dir*atk.kb*(blocking?.5:1);if(!blocking&&atk.kind!=='light')def.vy=-4;def.flash=6;def.meter=Math.min(100,def.meter+dmg*.7);att.meter=Math.min(100,att.meter+dmg*.45);floater(def.x,def.y-135,'-'+dmg,blocking?COL.sea:'#fff');
+ if(def.hp<=0)endRound(att);}
+function endRound(winner){state='roundend';announceT=150;const loser=winner===P?E:P;loser.state='ko';loser.vy=-7;loser.vx=winner.dir*8;wins[winner===P?0:1]++;say(winner===P?'TIDE BREAKS FOR YOU!':'THE SEA TAKES THIS ONE',150);sBell();burst(loser.x,loser.y-70,COL.sea,50,8);}
+function stepFighter(f,opp,dt){f.t--;if(f.flash>0)f.flash--;if(f.comboT>0){f.comboT--;if(f.comboT===0)f.combo=0;}
+ f.stam=Math.min(100,f.stam+.55);f.meter=Math.min(100,f.meter+.03);
+ // gravity
+ if(f.y<FLOOR||f.vy<0){f.vy+=.75;f.y+=f.vy;if(f.y>=FLOOR){f.y=FLOOR;f.vy=0;if(f.state==='air')f.state='idle';burst(f.x,FLOOR,COL.sea,6,3);}}
+ f.x+=f.vx;f.vx*=(f.y>=FLOOR?.72:.94);f.x=Math.max(70,Math.min(W-70,f.x));
+ if(f.state!=='ko')f.dir=opp.x>=f.x?1:-1;
+ if(f.atk){const a=f.atk;a.t++;const total=a.su+a.ac+a.rec;
+   if(a.t>a.su&&a.t<=a.su+a.ac&&!f.hitDone){const dx=(opp.x-f.x)*f.dir,dy=Math.abs((opp.y-70)-(f.y-70));if(dx>10&&dx<a.range&&dy<95&&opp.state!=='ko'){f.hitDone=true;hurt(opp,a,f);}}
+   if(a.t>=total){f.atk=null;if(f.state==='atk')f.state='idle';}}
+ if(f.state==='hurt'&&f.t<=0)f.state='idle';}
+function playerControl(){if(P.state==='hurt'||P.state==='ko')return;const left=keys.KeyA||keys.ArrowLeft,right=keys.KeyD||keys.ArrowRight;
+ P.block=!!(keys.KeyS||keys.ArrowDown||keys.KeyL);P.crouch=P.block;
+ if(!P.atk&&P.y>=FLOOR){if(left)P.vx=-P.conf.speed;if(right)P.vx=P.conf.speed;
+  if(pressed.KeyW||pressed.ArrowUp){P.vy=-13.5;P.state='air';burst(P.x,FLOOR,COL.sea,8,3);}
+  if((pressed.ShiftLeft||pressed.ShiftRight)&&P.stam>=16){P.stam-=16;P.vx=(left?-1:right?1:P.dir)*11;burst(P.x,P.y-40,COL.sea,14,5);beep(340,.12,'sine',.04);}}
+ if(pressed.KeyJ)tryAttack(P,P.y<FLOOR?'air':'light');
+ if(pressed.KeyK)tryAttack(P,'heavy');
+ if(pressed.KeyU||pressed.Space)tryAttack(P,'special');}
+function aiControl(){const c=E.conf;if(E.state==='hurt'||E.state==='ko')return;E.aiT--;
+ const dist=Math.abs(P.x-E.x),toward=P.x>E.x?1:-1;
+ // react to player attack
+ if(P.atk&&dist<170&&Math.random()<c.skill*.06){E.block=true;E.aiT=Math.max(E.aiT,14);return;}
+ if(E.aiT<=0){E.block=false;const r=Math.random();
+   if(dist>330)E.aiPlan=r<c.aggro?'approach':'dashin';
+   else if(dist>150)E.aiPlan=r<.55?'approach':r<.75?'jumpin':r<.9?'wait':'dashin';
+   else E.aiPlan=r<c.aggro?.62:.4?'strike':r<.78?'heavy':r<.88?'retreat':'block';
+   if(E.meter>=50&&dist<190&&Math.random()<c.skill*.8)E.aiPlan='special';
+   E.aiT=16+Math.random()*22*(1.2-c.skill);}
+ if(E.atk)return;
+ switch(E.aiPlan){
+  case 'approach':E.vx=toward*c.speed;break;
+  case 'dashin':if(E.stam>=16){E.stam-=16;E.vx=toward*10.5;burst(E.x,E.y-40,c.hue,10,4);}E.aiPlan='approach';break;
+  case 'jumpin':if(E.y>=FLOOR){E.vy=-13;E.vx=toward*5.2;E.state='air';setTimeout(()=>{},0);}if(E.y<FLOOR&&dist<150)tryAttack(E,'air');break;
+  case 'strike':if(dist<120)tryAttack(E,'light');else E.vx=toward*c.speed;break;
+  case 'heavy':if(dist<135)tryAttack(E,'heavy');else E.vx=toward*c.speed;break;
+  case 'special':tryAttack(E,'special');E.aiPlan='wait';break;
+  case 'retreat':E.vx=-toward*c.speed*.9;break;
+  case 'block':E.block=true;break;
+  default:break;}
+ if(E.y<FLOOR&&dist<140&&Math.random()<c.skill*.08)tryAttack(E,'air');}
+// drawing
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);}
+function text(t,x,y,size,col,align,weight){ctx.font=(weight||'bold')+' '+size+'px "DejaVu Sans",sans-serif';ctx.fillStyle=col||COL.cream;ctx.textAlign=align||'center';ctx.fillText(t,x,y);}
+function drawBG(){const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#1a2332');g.addColorStop(.62,'#17303c');g.addColorStop(1,'#101825');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+ // moon + bell silhouette
+ ctx.fillStyle='#f1faee';ctx.beginPath();ctx.arc(1080,110,46,0,7);ctx.fill();ctx.fillStyle='rgba(168,218,220,.25)';ctx.beginPath();ctx.arc(1080,110,72,0,7);ctx.fill();
+ ctx.fillStyle='#0c1420';ctx.beginPath();ctx.moveTo(590,120);ctx.lineTo(690,120);ctx.lineTo(716,250);ctx.lineTo(564,250);ctx.closePath();ctx.fill();ctx.fillRect(632,86,16,36);ctx.beginPath();ctx.arc(640,268,22,0,7);ctx.fill();
+ ctx.strokeStyle='rgba(168,218,220,.35)';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(640,86);ctx.lineTo(640,0);ctx.stroke();
+ // sea layers
+ for(let l=0;l<3;l++){ctx.fillStyle=['rgba(45,139,139,.20)','rgba(45,139,139,.30)','rgba(26,60,74,.9)'][l];ctx.beginPath();ctx.moveTo(0,470+l*38);for(let x=0;x<=W;x+=32)ctx.lineTo(x,470+l*38+Math.sin(x/90+time/38+l*2)*10);ctx.lineTo(W,H);ctx.lineTo(0,H);ctx.fill();}
+ // arena deck
+ ctx.fillStyle='#22344a';ctx.fillRect(40,FLOOR+8,W-80,54);ctx.fillStyle='#2d8b8b';ctx.fillRect(40,FLOOR+8,W-80,5);
+ ctx.strokeStyle='rgba(168,218,220,.25)';ctx.lineWidth=2;for(let x=90;x<W-60;x+=86){ctx.beginPath();ctx.moveTo(x,FLOOR+14);ctx.lineTo(x-18,FLOOR+60);ctx.stroke();}
+ // lanterns
+ [120,1160].forEach(x=>{ctx.strokeStyle='#0c1420';ctx.lineWidth=6;ctx.beginPath();ctx.moveTo(x,FLOOR+8);ctx.lineTo(x,FLOOR-150);ctx.stroke();const fl=1+Math.sin(time/7+x)*0.12;ctx.fillStyle='rgba(233,196,106,.28)';ctx.beginPath();ctx.arc(x,FLOOR-168,34*fl,0,7);ctx.fill();ctx.fillStyle=COL.gold;rr(x-13,FLOOR-188,26,38,6);ctx.fill();ctx.fillStyle='#1a2332';ctx.fillRect(x-13,FLOOR-172,26,4);});
+ // rain of spray
+ ctx.fillStyle='rgba(168,218,220,.35)';for(let i=0;i<40;i++){const x=(i*173+time*2.2)%W,y=(i*97+time*3.4)%560;ctx.fillRect(x,y,2,7);}}
+function drawFighter(f){const bob=f.state==='idle'?Math.sin(time/9+f.x)*3:0;const crouch=f.crouch&&f.y>=FLOOR?16:0;const y=f.y+bob+crouch;const d=f.dir;
+ ctx.save();ctx.translate(f.x,y);ctx.scale(d,1);
+ // shadow handled outside; body
+ const col=f.flash>0?'#ffffff':f.conf.hue;const dark='#13202f';
+ // legs
+ ctx.strokeStyle=dark;ctx.lineWidth=13;ctx.lineCap='round';
+ const legSwing=f.atk&&f.atk.kind==='air'?26:(Math.abs(f.vx)>1?Math.sin(time/4)*14:8);
+ ctx.beginPath();ctx.moveTo(0,-58+crouch*.4);ctx.lineTo(-16-legSwing*.4,-6);ctx.moveTo(0,-58+crouch*.4);ctx.lineTo(18+legSwing*.4,f.atk&&f.atk.kind==='air'?-34:-6);ctx.stroke();
+ // coat / torso
+ ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(-24,-118+crouch);ctx.lineTo(24,-118+crouch);ctx.lineTo(18,-52);ctx.lineTo(-20,-52);ctx.closePath();ctx.fill();
+ ctx.fillStyle='rgba(16,24,37,.35)';ctx.fillRect(-24,-84+crouch,48,9);
+ // scarf
+ ctx.fillStyle=f.isPlayer?COL.coral:COL.gold;ctx.beginPath();ctx.moveTo(-6,-116+crouch);ctx.quadraticCurveTo(-44,-108+crouch+Math.sin(time/6)*5,-58,-88+crouch);ctx.quadraticCurveTo(-34,-92+crouch,-4,-100+crouch);ctx.fill();
+ // head
+ ctx.fillStyle='#e8c39e';ctx.beginPath();ctx.arc(4,-134+crouch,17,0,7);ctx.fill();
+ ctx.fillStyle=dark;ctx.beginPath();ctx.arc(2,-140+crouch,17,Math.PI,7);ctx.fill();ctx.fillRect(-16,-142+crouch,38,7); // hat brim
+ ctx.fillStyle='#13202f';ctx.fillRect(12,-136+crouch,4,4);
+ // arms / weapon
+ ctx.strokeStyle=col;ctx.lineWidth=11;
+ let hx=30,hy=-92+crouch;
+ if(f.block){hx=26;hy=-96+crouch;ctx.strokeStyle=COL.sea;ctx.lineWidth=5;ctx.beginPath();ctx.arc(34,-92+crouch,34,-1.1,1.1);ctx.stroke();}
+ else if(f.atk){const a=f.atk,p=a.t/(a.su+a.ac+a.rec);const ext=a.t>a.su&&a.t<=a.su+a.ac?1:Math.sin(Math.min(1,p)*Math.PI)*.6;hx=30+ext*(a.kind==='special'?78:a.kind==='heavy'?58:42);hy=-96+crouch+(a.kind==='heavy'?ext*22:-ext*8);
+   // harpoon / wave blade
+   ctx.strokeStyle=a.kind==='special'?COL.sea:COL.cream;ctx.lineWidth=a.kind==='special'?9:5;ctx.beginPath();ctx.moveTo(hx-8,hy);ctx.lineTo(hx+34,hy-(a.kind==='special'?16:4));ctx.stroke();
+   if(a.kind==='special'&&ext>0){ctx.strokeStyle='rgba(168,218,220,.7)';ctx.lineWidth=14;ctx.beginPath();ctx.arc(hx+20,hy-6,42,-.9,.9);ctx.stroke();}}
+ ctx.strokeStyle=col;ctx.lineWidth=11;ctx.beginPath();ctx.moveTo(10,-108+crouch);ctx.lineTo(hx,hy);ctx.stroke();
+ ctx.beginPath();ctx.moveTo(-10,-106+crouch);ctx.lineTo(-30,-80+crouch+Math.sin(time/8)*4);ctx.stroke();
+ ctx.restore();
+ // shadow
+ ctx.fillStyle='rgba(0,0,0,.35)';ctx.beginPath();ctx.ellipse(f.x,FLOOR+16,42,9,0,0,7);ctx.fill();}
+function bar(x,y,w,h,frac,col,alignRight){ctx.fillStyle='rgba(16,24,37,.75)';rr(x,y,w,h,6);ctx.fill();const fw=Math.max(0,w*Math.min(1,frac));ctx.fillStyle=col;if(fw>2){rr(alignRight?x+w-fw:x,y,fw,h,6);ctx.fill();}ctx.strokeStyle='rgba(241,250,238,.5)';ctx.lineWidth=1.5;rr(x,y,w,h,6);ctx.stroke();}
+function drawHUD(){text(P.conf.name,60,44,21,COL.cream,'left');text(E.conf.name,W-60,44,21,E.conf.hue,'right');
+ bar(56,56,470,24,P.hp/P.maxhp,P.hp>30?COL.teal:COL.coral,false);bar(W-526,56,470,24,E.hp/E.maxhp,E.hp>30?COL.coral:COL.gold,true);
+ bar(56,86,300,11,P.stam/100,COL.sea,false);bar(W-356,86,300,11,E.stam/100,COL.sea,true);
+ bar(56,102,300,13,P.meter/100,P.meter>=50?COL.gold:'rgba(233,196,106,.55)',false);bar(W-356,102,300,13,E.meter/100,E.meter>=50?COL.gold:'rgba(233,196,106,.55)',true);
+ text('SPECIAL '+(P.meter>=50?'READY — U / SPACE':Math.floor(P.meter)+'/50'),56,136,15,P.meter>=50?COL.gold:COL.sea,'left');
+ // round pips + stage
+ for(let i=0;i<2;i++){ctx.fillStyle=wins[0]>i?COL.gold:'rgba(241,250,238,.25)';ctx.beginPath();ctx.arc(580+i*30,66,10,0,7);ctx.fill();ctx.fillStyle=wins[1]>i?COL.coral:'rgba(241,250,238,.25)';ctx.beginPath();ctx.arc(700-i*30,66,10,0,7);ctx.fill();}
+ text('STAGE '+(stage+1)+' / '+LADDER.length,640,44,18,COL.sea);
+ if(P.combo>=2)text(P.combo+' HITS',150,210,34,COL.gold,'left');if(E.combo>=2)text(E.combo+' HITS',W-150,210,34,COL.coral,'right');}
+function button(x,y,w,h,label,sub){const hov=mouse.x>x&&mouse.x<x+w&&mouse.y>y&&mouse.y<y+h;ctx.fillStyle=hov?COL.teal:'rgba(26,35,50,.92)';rr(x,y,w,h,12);ctx.fill();ctx.strokeStyle=hov?COL.sea:'rgba(168,218,220,.55)';ctx.lineWidth=2;rr(x,y,w,h,12);ctx.stroke();text(label,x+w/2,y+h/2+(sub?-4:7),25,COL.cream);if(sub)text(sub,x+w/2,y+h/2+24,15,COL.sea);return hov&&mouse.clicked;}
+function drawTitle(){drawBG();text('TIDEBREAKER',640,170,92,COL.cream);text('ARENA OF THE DROWNED BELL',640,218,27,COL.sea);
+ text('Five fighters guard the bell. Best of three rounds each. Ring it — or drown trying.',640,268,20,COL.cream,'center','normal');
+ LADDER.forEach((l,i)=>{const x=190+i*180;ctx.fillStyle='rgba(26,35,50,.85)';rr(x,310,160,118,12);ctx.fill();ctx.strokeStyle=l.hue;ctx.lineWidth=2;rr(x,310,160,118,12);ctx.stroke();ctx.fillStyle=l.hue;ctx.beginPath();ctx.arc(x+80,352,24,0,7);ctx.fill();text((i+1)+'',x+80,361,24,'#101825');text(['PELL','SABLE','BRINEHOUND','CURRENT','THE BELL'][i],x+80,402,17,COL.cream);});
+ if(button(490,478,300,72,'ENTER THE ARENA','click or press Enter')){stage=0;startMatch();}
+ text('A/D move · W jump · S block · Shift dash · J jab · K heavy · U/Space Tidebreak (50 meter) · P pause',640,612,18,COL.sea,'center','normal');
+ text('Blocking cuts damage to a sliver but drains stamina. Combos build meter faster.',640,644,16,'rgba(241,250,238,.75)','center','normal');}
+function drawEnd(win){drawBG();text(win?'THE BELL RINGS FOR YOU':'THE SEA KEEPS ITS BELL',640,230,58,win?COL.gold:COL.coral);
+ text(win?'You beat all five guardians of the drowned bell. The tide, for once, breaks your way.':'You fell at stage '+(stage+1)+' — '+LADDER[stage].name+'. The bell waits. So does the rematch.',640,292,21,COL.cream,'center','normal');
+ if(button(430,360,420,70,win?'FIGHT THE LADDER AGAIN':'REMATCH THIS FIGHTER','click or press Enter')){if(win)stage=0;startMatch();}
+ if(!win&&button(490,452,300,58,'RESTART LADDER')){stage=0;startMatch();}}
+let last=0,acc=0;
+function frame(ts){requestAnimationFrame(frame);const dt=Math.min(50,ts-last||16.7);last=ts;acc+=dt;let steps=0;
+ while(acc>=16.7&&steps<3){acc-=16.7;steps++;time++;
+  if(pressed.KeyP&&(state==='fight'||paused))paused=!paused;
+  if(!paused){
+   if(state==='title'){if(pressed.Enter){stage=0;startMatch();}}
+   else if(state==='intro'){announceT--;if(announceT===45)say('FIGHT!',40);if(announceT<=0)state='fight';}
+   else if(state==='fight'){if(hitstop>0)hitstop--;else{playerControl();aiControl();stepFighter(P,E);stepFighter(E,P);
+     // body push
+     const dx=E.x-P.x;if(Math.abs(dx)<56&&Math.abs(P.y-E.y)<90){const push=(56-Math.abs(dx))/2*(dx>=0?1:-1);P.x-=push;E.x+=push;}}}
+   else if(state==='roundend'){stepFighter(P,E);stepFighter(E,P);announceT--;if(announceT<=0){if(wins[0]>=2){if(stage>=LADDER.length-1)state='win';else{stage++;startMatch();}}else if(wins[1]>=2)state='lose';else{roundNum++;startRound();}}}
+   else if(state==='win'||state==='lose'){if(pressed.Enter){if(state==='win')stage=0;startMatch();}}
+   particles=particles.filter(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=.18;p.life--;return p.life>0;});
+   floaters=floaters.filter(f=>{f.y-=.8;f.t--;return f.t>0;});
+   if(shake>0)shake*=.86;if(shake<.3)shake=0;
+  }
+  for(const k in pressed)delete pressed[k];mouse.clicked=false;
+ }
+ // render
+ ctx.save();if(shake)ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
+ if(state==='title')drawTitle();
+ else if(state==='win')drawEnd(true);
+ else if(state==='lose')drawEnd(false);
+ else{drawBG();drawFighter(E);drawFighter(P);
+  particles.forEach(p=>{ctx.globalAlpha=Math.min(1,p.life/28);ctx.fillStyle=p.col;ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,7);ctx.fill();});ctx.globalAlpha=1;
+  drawHUD();
+  floaters.forEach(f=>text(f.txt,f.x,f.y,19,f.col));
+  if(announceT>0&&(state==='intro'||state==='roundend')){ctx.fillStyle='rgba(16,24,37,.45)';ctx.fillRect(0,270,W,120);text(announce,640,348,62,announce==='FIGHT!'?COL.gold:COL.cream);}
+  text('A/D move · W jump · S block · Shift dash · J/K attack · U special · P pause',640,700,15,'rgba(168,218,220,.8)','center','normal');
+  if(paused){ctx.fillStyle='rgba(16,24,37,.7)';ctx.fillRect(0,0,W,H);text('PAUSED',640,350,56,COL.cream);text('Press P to resume',640,396,20,COL.sea,'center','normal');}}
+ ctx.restore();}
+requestAnimationFrame(frame);
+// test hook (read-only state for automated playtest)
+window.__tidebreaker={get state(){return state;},get stage(){return stage;},get php(){return P?P.hp:null;},get ehp(){return E?E.hp:null;},start(){stage=0;startMatch();}};
+</script></body></html>
